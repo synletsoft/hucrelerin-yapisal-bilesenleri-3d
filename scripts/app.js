@@ -101,6 +101,8 @@ export function createApp({ stage, env, D, H, ui, saved = {} }) {
     H.show(true);
     H.alert(null);
     resetView(app);
+    H.nav(null);
+    if (id !== 'ogren' && app.director) app.director.hide();
     ui.head();
     ui.peek();
     ui.foot();
@@ -140,8 +142,12 @@ export function createApp({ stage, env, D, H, ui, saved = {} }) {
     const t = e.target;
     if (e.metaKey || e.ctrlKey || e.altKey || (t && t.closest && t.closest('input, textarea, [role="tablist"], [role="menu"], [role="dialog"]'))) return;
     if (cur.ci < 0 || SECTIONS[cur.ci].id !== 'ogren') return; // Uygula'da ok tuşları rafta gezinir
-    if (e.key === 'ArrowRight') next();
-    else if (e.key === 'ArrowLeft') prev();
+    // Öğren'de oklar adadaki okların işini yapar: gösterimin bölümleri arasında geçer
+    const dir = e.key === 'ArrowRight' ? 1 : e.key === 'ArrowLeft' ? -1 : 0;
+    if (!dir) return;
+    if (app.director && app.director.step) app.director.step(dir);
+    else if (dir > 0) next();
+    else prev();
   });
   const fromHash = () => {
     const h = location.hash.slice(1);
