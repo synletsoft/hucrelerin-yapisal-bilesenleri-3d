@@ -1,0 +1,71 @@
+<!DOCTYPE html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<title>Hücrelerin Yapısal Bileşenleri</title>
+<meta name="claude:search" content="Synlet'in Hücrelerin Yapısal Bileşenleri oyununun üç boyutlu sürümü. Öğrenci raftaki yapıları (hücre zarı, sitoplazma, hücre duvarı, kapsül, çekirdek, ribozom, mitokondri, kloroplast ve ötekiler) katmanlı hücre maketine sürükleyerek bir bakteri, bir hayvan ve bir bitki hücresini 29 yapıyla kurar; katman düzenine, prokaryot–ökaryot ayrımına ya da yapı–görev ilişkisine aykırı hamlede açıklama alır. Doku desenli stüdyo sahnesinde sırlı seramik görünümlü kâseler, kalkan kapaklar ve jöle sitoplazma; yarı saydam cam paneller, keşif adımları, yapılar ve hücreler tablosu ve kısa bir test vardır. İki görünümü var: koyu laboratuvar ve inci beyazı açık stüdyo. 9. sınıf biyoloji, hücre etkinliği.">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="description" content="Bakteri, hayvan ve bitki hücresini üç boyutlu, katmanlı bir makette yapı yapı kur: katman düzenini, prokaryot–ökaryot ayrımını ve yapı–görev ilişkisini keşfet.">
+<meta name="theme-color" content="#ffffff">
+<meta name="generator" content="Synlet 3D (three.js)">
+<link rel="manifest" href="appmanifest.json">
+<link rel="apple-touch-icon" sizes="128x128" href="icons/icon-128.png">
+<link rel="apple-touch-icon" sizes="256x256" href="icons/icon-256.png">
+<link rel="apple-touch-icon" sizes="512x512" href="icons/icon-512.png">
+<link rel="icon" type="image/png" href="icons/icon-512.png">
+<link rel="preload" as="font" type="font/woff2" href="fonts/inter-latin.woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+
+<!-- Synlet açılışı: özgün yükleme sahnesi (1920×1080 düzeni, beyaz zemin, logo ve mor-kehribar çubuk) -->
+<div id="intro">
+  <div class="frame">
+    <img class="logo" src="images/synlet-logo.png" width="1590" height="1276" alt="Synlet Eğitim Teknolojileri">
+    <div class="bar" role="progressbar" aria-label="Oyun yükleniyor" aria-valuemin="0" aria-valuemax="100" aria-valuenow="0"><i id="fill"></i></div>
+    <p class="file-note">Oyun, dosyaya çift tıklanarak açılamaz. Bir web adresine yüklendiğinde çalışır.</p>
+  </div>
+</div>
+<script>
+// Dosyadan (file:) açıldığında tarayıcılar oyunun modüllerini yüklemez. Construct 3 dışa aktarımlarında olduğu gibi
+// oyun bir web adresinden açılmalıdır; bu durumda yükleme çubuğu yerine kısa bir not gösterilir.
+if (location.protocol === 'file:') document.documentElement.classList.add('file');
+</script>
+
+<div id="stage">
+  <canvas id="gl" aria-label="Üç boyutlu sahne: sürükleyerek döndür, iki parmakla yakınlaştır"></canvas>
+
+  <header id="topbar">
+    <div id="seg-slot"></div>
+    <div id="tools" class="glass">
+      <button id="theme" class="tb" type="button" role="switch" aria-checked="true" aria-label="Koyu görünüm"></button>
+      <button id="more" class="tb" type="button" aria-haspopup="menu" aria-expanded="false" aria-label="Diğer seçenekler" title="Diğer seçenekler"></button>
+    </div>
+  </header>
+
+  <div id="island-wrap" hidden></div>
+
+  <aside id="sheet" class="glass" data-detent="medium" aria-label="Bilgi paneli">
+    <div id="grab" role="button" tabindex="0" aria-controls="sh-body" aria-expanded="true" aria-label="Paneli büyüt ya da küçült"><i></i></div>
+    <header id="sh-head" hidden>
+      <button id="sh-back" class="ib" type="button" aria-label="Önceki adım" title="Önceki adım" hidden></button>
+      <span id="sh-cap"></span>
+      <div id="sh-acc"></div>
+    </header>
+    <div id="sh-peek" hidden></div>
+    <div id="sh-body"><h1 class="title">Sahne hazırlanıyor…</h1></div>
+    <footer id="sh-foot" hidden></footer>
+  </aside>
+
+  <div id="menu" class="menu glass" role="menu" aria-label="Diğer seçenekler" hidden></div>
+  <div id="pop" class="pop glass" role="dialog" aria-label="Fikrin tanımı" hidden></div>
+  <div id="about" class="scrim" hidden></div>
+  <div id="toast" class="glass" role="status"></div>
+  <div id="live" class="vh" role="status" aria-live="polite"></div>
+  <div id="lost" class="glass" role="alert">3B görüntü yeniden hazırlanıyor… <button class="btn tinted" type="button" id="reload">Yenile</button></div>
+</div>
+
+<noscript><p class="nojs">Bu etkinlik için JavaScript açık olmalı.</p></noscript>
+<script type="module" src="scripts/main.js"></script>
+</body>
+</html>
