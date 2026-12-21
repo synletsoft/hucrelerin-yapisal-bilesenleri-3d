@@ -463,3 +463,92 @@ button.row.opt{width:100%;border:0;background:none;text-align:left;cursor:pointe
   #sh-head{padding-top:12px}
   #sh-peek{padding-top:12px}
 }
+
+/* ---------- adanın düğmeleri: adım okları ve hücre menüsü ---------- */
+.is-pick{display:flex;align-items:center;gap:6px;margin:0;padding:0;border:0;border-radius:14px;background:none;color:inherit;font:inherit;cursor:default}
+.is-pick.on{cursor:pointer;padding:0 8px 0 10px;margin-left:-10px;transition:background .2s}
+.is-pick.on:hover{background:var(--fill)}
+.is-chev{display:none;color:var(--label-3)}
+.is-chev .ic{width:16px;height:16px;stroke-width:2.4}
+.is-pick.on .is-chev{display:inline-flex}
+.is-pick[aria-expanded=true] .is-chev{transform:rotate(180deg)}
+.is-nav{flex:none;display:grid;place-items:center;width:36px;height:36px;padding:0;border:0;border-radius:50%;background:var(--fill);color:var(--label);cursor:pointer;transition:background .2s,opacity .2s}
+.is-nav .ic{width:18px;height:18px;stroke-width:2.4}
+.is-nav:hover:not(:disabled){background:var(--fill-2)}
+.is-nav:disabled{opacity:.3;cursor:default}
+#island.has-nav{padding-left:7px;padding-right:7px}
+#island.has-nav .is-pick.on{margin-left:0}
+.cell-menu{position:absolute;top:calc(100% + 8px);left:50%;transform:translateX(-50%);z-index:6;display:grid;gap:2px;min-width:240px;padding:6px;border-radius:18px;pointer-events:auto;animation:drop .22s var(--spring)}
+.cm-i{display:flex;align-items:center;gap:12px;min-height:48px;padding:6px 12px 6px 10px;border:0;border-radius:12px;background:none;color:var(--label);text-align:left;font:inherit;cursor:pointer}
+.cm-i:hover,.cm-i:focus-visible{background:var(--fill)}
+.cm-i .glyph{width:30px;height:30px}
+.cm-i span{flex:1;display:grid}
+.cm-i b{font-weight:600;font-size:15px}
+.cm-i small{font-size:12.5px;color:var(--label-2)}
+.cm-i i{display:none;color:var(--tint-ink)}
+.cm-i i .ic{width:18px;height:18px;stroke-width:2.6}
+.cm-i.on i{display:block}
+/* Öğren'de ada: solda ‹ ⏯ › kümesi, sonra hücre adı (menü) ve rozetler. Dar alanda rozetler alt satıra iner */
+.is-ctl{display:flex;align-items:center;gap:2px;padding:2px;border-radius:999px;background:var(--fill)}
+.is-ctl[hidden]{display:none}
+.is-ctl .is-nav{width:32px;height:32px;background:none}
+.is-ctl .is-nav:hover:not(:disabled){background:var(--fill-2)}
+.is-ctl .is-nav.play{width:36px;height:36px;background:var(--tint);color:var(--on-tint)}
+.is-ctl .is-nav.play:hover{background:var(--tint);filter:brightness(1.06)}
+.is-ctl .is-nav.play .ic{width:16px;height:16px}
+#island.has-nav{padding-left:6px}
+@media (min-height:521px){
+  @container island (max-width:520px){
+    #island.has-nav{display:grid;grid-template-columns:auto auto;justify-content:center;align-items:center;row-gap:6px;column-gap:10px;padding:6px 10px 8px 6px}
+    #island.has-nav .is-ctl{grid-column:1;grid-row:1}
+    #island.has-nav .is-pick{grid-column:2;grid-row:1}
+    #island.has-nav .is-rules{grid-column:1/3;grid-row:2;justify-self:center}
+  }
+}
+/* katman gezintisinde o an açılan katmanın adı öne çıkar */
+.lbl.tip.katman.cur{box-shadow:0 0 0 2px var(--k,var(--tint)),var(--pill-shadow)}
+@media (max-height:520px){.is-nav{width:30px;height:30px}}
+
+
+/* katman gezintisi: sayaç ve durağın adı, katmanın rengiyle */
+.is-cf.walk{color:var(--tint-ink)}
+.is-tip.walk{display:inline-flex;align-items:center;gap:.4em;background:var(--tint-soft);color:var(--label)}
+.is-tip.walk[data-k]::before{content:"";width:.7em;height:.7em;border-radius:50%;background:var(--k)}
+.is-tip.walk[data-k=kapsul]{--k:var(--kapsul)}
+.is-tip.walk[data-k=duvar]{--k:var(--duvar)}
+.is-tip.walk[data-k=zar]{--k:var(--zar)}
+.is-tip.walk[data-k=sito]{--k:var(--sito)}
+
+/* ---------- ada sabit genişlikte: içerik değişince düğmeler yerinden kaymaz ----------
+   ‹ ⏯ › hep sol uçta, rozetler hep sağ uçta; hücre adı, sayaç ve tür ortadaki esnek alanda */
+#island{width:min(100%,540px);justify-content:space-between}
+#island.has-nav{width:min(100%,650px);flex-wrap:nowrap}
+#island.has-nav .is-main{overflow:hidden}
+#island .is-pick{flex:1 1 auto;min-width:0;justify-content:center}
+#island .is-pick .is-main{justify-content:center}
+.is-cf{min-width:3.4em;text-align:center}
+.is-tip{min-width:5.6em;text-align:center}
+.is-rules .badge{min-width:44px;justify-content:center}
+@media (min-height:521px){
+  @container island (max-width:520px){
+    #island,#island.has-nav{width:min(100%,348px)}
+    #island.has-nav{grid-template-columns:auto 1fr}
+    #island.has-nav .is-pick{justify-content:center}
+  }
+}
+@media (max-height:520px){#island,#island.has-nav{width:auto}}
+
+/* ---------- üst düzen: bölüm seçicisi (1) ve durum adası (2) maketin sahne alanının (3) ortasında ----------
+   Bölüm seçicisi ana başlıktır: daha büyük yazı, daha belirgin cam. Ada onun altında, daha sakin durur. */
+.seg{height:50px}
+.seg-b{font-size:17px;font-weight:650}
+#seg{max-width:390px;box-shadow:var(--glass-shadow),0 0 0 1px var(--line)}
+.is-main{font-size:clamp(15px,.3vw + 13px,17px)}
+.is-ctl .is-nav{width:30px;height:30px}
+.is-ctl .is-nav.play{width:34px;height:34px}
+@media (min-aspect-ratio:1/1) and (min-width:620px),(min-width:1100px){
+  #seg{grid-column:1/4;grid-row:1;justify-self:start;width:390px;margin-left:calc(var(--vxc,50vw) - 12px - 195px)}
+  #tools{grid-row:1}
+}
+@media (max-height:520px){.seg{height:40px}.seg-b{font-size:15px}}
+@media (max-width:380px){.seg-b{font-size:15px}}
