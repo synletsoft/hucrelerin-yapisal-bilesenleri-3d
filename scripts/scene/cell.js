@@ -7,6 +7,9 @@ import { CELLS, CELL_KEYS, STRUCT, STRUCT_KEYS } from '../data/cells.js';
 import * as P from './parts.js';
 import { softDotTexture, PODIUM_TOP } from './environment.js';
 import { COLORS as C, PALETTES } from './palette.js';
+import { makeEukaryote } from './astra/eukaryote.js';
+import { makeBacterium, BACT } from './astra/bacterium.js';
+import { createOrganelles } from './astra/organelles.js';
 
 const PI = Math.PI;
 
@@ -96,186 +99,176 @@ export function createCell(ctx, { env = null, theme = 'dark' } = {}) {
   }
 
   // ---------- yapı kayıtları ----------
+  // Hücre gövdeleri, kapakları ve organeller Astra hücre atlası paketinin kaynak kodundan gelir (astra/).
+  // Pakette bulunmayan yapılar (hayvanda lizozom, sentrozom, küçük kofullar; bakteride plazmit) ve
+  // yanlış denemelerde görünen yabancı yapılar, aynı ölçek ve renk diliyle parts.js içinde çizilir.
   const base = { state: 'out', hi: 0, hiT: 0, dim: 1, dimT: 1 };
-  /** Sınır katmanı: kâse ve kapak. Kapak, kâsenin x ekseninde yarım tur döndürülmüşüdür. */
-  function layerRec(key, geo, hex, own = true) {
-    const g = P.prep(geo, hex);
-    const c = P.center(g);
-    const mat = ceramic();
-    const obj = new THREE.Mesh(g, mat);
-    obj.position.copy(c);
-    obj.visible = false;
-    const lidMat = ceramic({ transparent: true });
-    const lid = new THREE.Mesh(g, lidMat);
-    lid.rotation.x = PI;
-    lid.position.set(c.x, -c.y, -c.z);
-    const lidG = new THREE.Group();
-    lidG.add(lid);
-    lidG.visible = false;
-    return { ...base, key, own, kind: 'layer', obj, home: c.clone(), mats: [mat], lidG, lidMat, lidT: { v: 0 }, hv: { v: 0 }, hoverH: 0, hoverOp: 1 };
-  }
-  function jellyRec(key, geo) {
-    const c = P.center(geo);
-    const mat = jelly(Pal.jelly.opacity);
-    const obj = new THREE.Mesh(geo, mat);
-    obj.position.copy(c);
-    obj.visible = false;
-    obj.renderOrder = 2;
-    const lidMat = jelly(Pal.jelly.lid);
-    const lid = new THREE.Mesh(geo, lidMat);
-    lid.rotation.x = PI;
-    lid.position.set(c.x, -c.y, -c.z);
-    lid.renderOrder = 3;
-    const lidG = new THREE.Group();
-    lidG.add(lid);
-    lidG.visible = false;
-    return { ...base, key, own: true, kind: 'jelly', obj, home: c.clone(), mats: [], jelly: mat, lidG, lidMat, lidT: { v: 0 }, hv: { v: 0 }, hoverH: 0, hoverOp: 1 };
-  }
-  function solidRec(key, geo, own = true, matExtra = null) {
-    const c = P.center(geo);
-    const mat = ceramic(matExtra || {});
-    const obj = new THREE.Mesh(geo, mat);
-    obj.position.copy(c);
-    obj.visible = false;
-    return { ...base, key, own, kind: 'solid', obj, home: c.clone(), mats: [mat] };
-  }
+  const org = createOrganelles({ cheap });
 
-  /** Verilen bölgenin içine, engellere değmeyen n nokta dağıtır (ribozomlar). */
-  function scatter(n, sample, blocks, seed) {
-    const rnd = P.rng(seed);
-    const out = [];
-    for (let guard = 0; out.length < n && guard < n * 80; guard++) {
-      const [x, z] = sample(rnd);
-      if (blocks.some(([ox, oz, r]) => Math.hypot(x - ox, z - oz) < r)) continue;
-      if (out.some((p) => Math.hypot(p[0] - x, p[2] - z) < 0.09)) continue;
-      out.push([x, 0.012 + rnd() * 0.02, z]);
-    }
-    return out;
+  /** Malzemeye oyunun parlama ve kısa vurgu değişkenlerini ekler (rengi korunur). */
+  function patch(m) {
+    if (!m.userData.base) m.userData.base = m.color.clone();
+    if (m.userData.u) return m;
+    const u = { uGlow: { value: Pal.glow }, uFlash: { value: new THREE.Color(0xffffff) }, uFlashK: { value: 0 } };
+    m.userData.u = u;
+    m.userData.base = m.color.clone();
+    m.onBeforeCompile = (shader) => {
+      Object.assign(shader.uniforms, u);
+      shader.fragmentShader = shader.fragmentShader
+        .replace('#include <common>', '#include <common>\nuniform float uGlow; uniform vec3 uFlash; uniform float uFlashK;')
+        .replace('#include <emissivemap_fragment>', '#include <emissivemap_fragment>\ntotalEmissiveRadiance += diffuseColor.rgb * uGlow;')
+        .replace('#include <opaque_fragment>', 'outgoingLight = mix(outgoingLight, uFlash, uFlashK);\n#include <opaque_fragment>');
+    };
+    return m;
   }
-  const inDisc = (r) => (rnd) => {
-    const a = rnd() * 2 * PI;
-    const d = Math.sqrt(rnd()) * r;
-    return [Math.cos(a) * d, Math.sin(a) * d];
-  };
-  const inStadium = (R, L) => (rnd) => {
-    for (;;) {
-      const x = (rnd() * 2 - 1) * (L + R);
-      const z = (rnd() * 2 - 1) * R;
-      const dx = Math.max(0, Math.abs(x) - L);
-      if (dx * dx + z * z <= R * R) return [x, z];
+  const own = (m) => patch(m.userData.u ? m : m.clone());
+  const tmpBox = new THREE.Box3();
+  /**
+   * Bir ya da birkaç nesneyi tek yapı yapar: nesneler, ortak sınır kutusunun ortasındaki bir pivotun
+   * altına alınır (yapı uçarak gelirken kendi ortasında büyür). Konumlar parent uzayındadır.
+   */
+  function wrap(key, objs, { kind = 'solid', own: mine = true, parent }) {
+    parent.updateMatrixWorld(true);
+    const inv = new THREE.Matrix4().copy(parent.matrixWorld).invert();
+    const box = new THREE.Box3();
+    for (const o of objs) {
+      if (o.parent !== parent) parent.add(o);
+      o.updateMatrixWorld(true);
+      tmpBox.setFromObject(o, true).applyMatrix4(inv);
+      box.union(tmpBox);
     }
-  };
-  const inHex = (R) => (rnd) => {
-    const inr = (R * Math.sqrt(3)) / 2;
-    for (;;) {
-      const x = (rnd() * 2 - 1) * R;
-      const z = (rnd() * 2 - 1) * inr;
-      if (Math.abs(z) <= (R - Math.abs(x)) * Math.sqrt(3)) return [x, z];
+    const c = box.getCenter(new THREE.Vector3());
+    const pivot = new THREE.Group();
+    pivot.name = key;
+    pivot.position.copy(c);
+    parent.add(pivot);
+    for (const o of objs) {
+      o.position.sub(c);
+      pivot.add(o);
     }
+    const mats = [];
+    pivot.traverse((n) => {
+      if (!n.isMesh) return;
+      n.material = own(n.material);
+      mats.push(n.material);
+    });
+    pivot.visible = false;
+    const bb = box.clone().translate(c.clone().negate());
+    return { ...base, key, own: mine, kind, obj: pivot, home: c.clone(), mats, bb };
+  }
+  /** Katmanın kapağı: kapak kendi yerinde durur; kalkarken ve havada dururken lidG taşınır. */
+  function lid(rec, mesh, parent) {
+    const lidG = new THREE.Group();
+    parent.add(lidG);
+    lidG.add(mesh);
+    mesh.material = own(mesh.material);
+    mesh.material.transparent = true;
+    parent.updateMatrixWorld(true);
+    const inv = new THREE.Matrix4().copy(parent.matrixWorld).invert();
+    const lidBB = new THREE.Box3().setFromObject(mesh, true).applyMatrix4(inv);
+    lidG.visible = false;
+    return Object.assign(rec, { lidG, lidMat: mesh.material, lidBase: mesh.userData.baseOpacity ?? 1, lidBB, lidT: { v: 0 }, hv: { v: 0 }, hoverH: 0, hoverOp: 1 });
+  }
+  /** parts.js geometrisinden, oyunun seramik malzemesiyle tek parçalı yapı. */
+  function piece(geo, { at = [0, 0, 0], s = 1, r = 0, extra = null } = {}) {
+    const m = new THREE.Mesh(geo, ceramic(extra || {}));
+    m.position.set(...at);
+    m.scale.setScalar(s);
+    m.rotation.y = r;
+    return m;
+  }
+  const placeOrg = (obj, at, s = 1, r = 0) => {
+    obj.position.set(...at);
+    obj.scale.setScalar(s);
+    obj.rotation.y = r;
+    return obj;
   };
+  /** Bir halkanın üstünden düzgün dağıtılmış küçük küreler (lizozom, koful). */
+  const dots = (list, hex, seg = 18) => P.beads(list, hex, seg);
 
   // ---------- üç hücre ----------
+  function buildEukaryote(id) {
+    const plant = id === 'bitki';
+    const s = 0.8;
+    const M = makeEukaryote({ cheap, cell: plant ? 'plant' : 'animal' });
+    const root = M.root;
+    const Y = M.plane; // kesit düzlemi (sitoplazmanın yüzü)
+    const top = plant ? 0.775 : 0.751; // dış katmanın ağzı
+    root.scale.setScalar(s);
+    root.position.y = -top * s; // ağız oyunun sıfır düzleminde
+    root.updateMatrixWorld(true);
+    const r = {};
+    const w = {};
+    const L = (key, part, kind = 'layer') => lid(wrap(key, M.items[part], { kind, parent: root }), M.covers[part], root);
+    if (plant) r.duvar = L('duvar', 'wall');
+    r.zar = L('zar', 'membrane');
+    r.sito = L('sito', 'cytoplasm', 'jelly');
+    r.cekirdek = wrap('cekirdek', M.items.nucleus, { parent: root });
+    r.er = wrap('er', M.items.er, { parent: root });
+    r.golgi = wrap('golgi', M.items.golgi, { parent: root });
+    r.mito = wrap('mito', M.items.mito, { parent: root });
+    r.ribozom = wrap('ribozom', M.items.ribosome, { parent: root });
+    if (plant) {
+      r.kloroplast = wrap('kloroplast', M.items.chloroplast, { parent: root });
+      r.koful = wrap('koful', M.items.vacuole, { parent: root });
+      w.sentrozom = wrap('sentrozom', [piece(P.centrosome(C.sentrozom), { at: [0.25, Y + 0.02, 0.55], s: 1.25, r: 0.5 })], { own: false, parent: root });
+      w.kapsul = wrap('kapsul', [piece(P.prep(P.hexTray(1.86, 0.13, 1.08, { round: 0.2 }), C.kapsul), { at: [0, top + 0.06, 0] })], { kind: 'layer', own: false, parent: root });
+      w.nukleoit = wrap('nukleoit', [piece(P.nucleoid(C.nukleoit, { X: 0.36, Z: 0.13, r: 0.03 }), { at: [0.25, Y + 0.05, 0.55] })], { own: false, parent: root });
+    } else {
+      // pakette bulunmayan hayvan hücresi yapıları: aynı ölçekte, boş bölgelere
+      r.lizozom = wrap('lizozom', [piece(dots([[0.12, Y + 0.05, 1.2, 0.075], [1.3, Y + 0.045, 0.1, 0.07], [0.5, Y + 0.045, -1.28, 0.065], [-1.24, Y + 0.04, 0.32, 0.06]], C.lizozom))], { parent: root });
+      r.sentrozom = wrap('sentrozom', [piece(P.centrosome(C.sentrozom), { at: [1.18, Y + 0.02, -0.18], s: 1.25, r: 0.6 })], { parent: root });
+      r.koful = wrap('koful', [piece(dots([[-0.32, Y + 0.06, 1.32, 0.1], [0.98, Y + 0.05, 1.02, 0.08], [-0.9, Y + 0.06, -1.1, 0.09]], C.koful.body, 22), { extra: { roughness: 0.08 } })], { parent: root });
+      w.duvar = wrap('duvar', [piece(P.prep(P.ellipsoidBowl(1.72, 1.0, 0.13), C.duvar), { at: [0, top + 0.06, 0] })], { kind: 'layer', own: false, parent: root });
+      w.kloroplast = wrap('kloroplast', [placeOrg(org.chloroplast(), [0.2, Y, 1.05], 0.97, 0.4)], { own: false, parent: root });
+      w.nukleoit = wrap('nukleoit', [piece(P.nucleoid(C.nukleoit, { X: 0.36, Z: 0.13, r: 0.03 }), { at: [0.25, Y + 0.05, 1.05] })], { own: false, parent: root });
+    }
+    // dışarı verilecek bir proteinin yolu (hayvan hücresi): ribozom, ER, Golgi aygıtı, hücre zarı
+    root.updateMatrix();
+    const at = (v) => v.clone().applyMatrix4(root.matrix).toArray();
+    const route = plant
+      ? null
+      : [
+          { key: 'ribozom', p: at(M.anchors.ribosome) },
+          { key: 'er', p: at(M.anchors.er) },
+          { key: 'golgi', p: at(M.anchors.golgi) },
+          { key: 'zar', p: at(new THREE.Vector3(1.32, top, 0.78)) },
+        ];
+    const depth = (top - M.base) * s;
+    return { root, recs: r, wrongs: w, route, s, depth, reach: (plant ? 1.62 : 1.56) * s, shadow: plant ? [1.5, 1.45] : [1.45, 1.4], hoverStep: plant ? 0.74 : 0.86 };
+  }
+
   function buildBacterium() {
-    const L = 0.8;
+    const s = 0.72;
+    const M = makeBacterium({ cheap });
+    const root = M.root;
+    const body = M.body;
+    root.scale.setScalar(s);
+    root.position.y = -0.277 * s; // kapsülün ağzı oyunun sıfır düzleminde
+    root.updateMatrixWorld(true);
+    const Y = BACT.CUT;
     const r = {};
-    r.kapsul = layerRec('kapsul', P.capsuleBowl(0.6, L, 0.088), C.kapsul);
-    r.duvar = layerRec('duvar', P.capsuleBowl(0.506, L, 0.06), C.duvar);
-    r.zar = layerRec('zar', P.capsuleBowl(0.44, L, 0.034), C.zar);
-    r.sito = jellyRec('sito', P.capsuleFill(0.402, L));
-    r.nukleoit = solidRec('nukleoit', P.place(P.nucleoid(C.nukleoit), { p: [-0.06, 0.04, 0] }));
-    r.plazmit = solidRec('plazmit', P.plasmids(C.plazmit, [
-      [0.9, 0.035, 0.05, 0.22],
-      [-0.97, 0.035, -0.04, -0.3],
-    ]));
-    r.ribozom = solidRec('ribozom', P.ribosomes(C.ribozom, scatter(34, inStadium(0.34, L), [[0.9, 0.05, 0.14], [-0.97, -0.04, 0.14]], 3)));
-    const y = -0.588; // kamçıların kaideye değdiği yükseklik
-    r.kamci = solidRec('kamci', P.flagella(C.kamci, [
-      [[1.06, -0.13, 0.1], [1.28, -0.23, 0.17], [1.56, -0.44, 0.34], [1.72, y, 0.64], [1.5, y, 0.96], [1.12, y, 1.07], [0.78, y, 0.97], [0.46, y, 1.08]],
-      [[1.04, -0.15, -0.12], [1.26, -0.25, -0.2], [1.6, -0.47, -0.36], [1.79, y, -0.66], [1.55, y, -0.99], [1.14, y, -1.04], [0.82, y, -0.9]],
-    ]));
-    const pili = P.pili(C.pilus, 0.49, L);
-    r.pilus = solidRec('pilus', pili.lower);
-    r.pilus.topGeo = pili.upper;
-    // bu hücreye ait olmayan, denendiğinde kısa süre görünen yapılar
     const w = {};
-    w.cekirdek = solidRec('cekirdek', P.place(P.nucleus(0.25, C.cekirdek), { r: [0, 1.08, 0], p: [0.12, 0.04, 0] }), false);
-    w.mito = solidRec('mito', P.place(P.mitochondrion(C.mito), { r: [0, 0.2, 0], p: [-0.5, 0.05, 0.02] }), false);
-    w.kloroplast = solidRec('kloroplast', P.place(P.chloroplast(C.kloroplast), { p: [0.55, 0.04, -0.02] }), false);
-    return { recs: r, wrongs: w, depth: G.bakteri.depth, reach: G.bakteri.reach, shadow: [1.9, 1.15] };
-  }
-
-  function buildAnimal() {
-    const a = 1.2;
-    const b = G.hayvan.depth;
-    const th = 0.05;
-    const N = [-0.08, -0.1]; // çekirdeğin yeri (x, z)
-    const r = {};
-    r.zar = layerRec('zar', P.ellipsoidBowl(a, b, th), C.zar);
-    r.sito = jellyRec('sito', P.ellipsoidFill(a - th - 0.004, b - th - 0.004));
-    r.cekirdek = solidRec('cekirdek', P.place(P.nucleus(0.34, C.cekirdek), { r: [0, 1.08, 0], p: [N[0], 0.05, N[1]] }));
-    r.er = solidRec('er', P.place(P.er(C.er, { r0: 0.42, dr: 0.1, n: 4, a0: -1.5, a1: 0.35, h: 0.2 }), { p: [N[0], -0.04, N[1]] }));
-    r.golgi = solidRec('golgi', P.place(P.golgi(C.golgi), { r: [0, 0.45, 0], p: [-0.5, -0.02, 0.45] }));
-    r.mito = solidRec(
-      'mito',
-      P.join([
-        P.place(P.mitochondrion(C.mito, true), { r: [0, -0.3, 0], p: [0.5, 0.095, 0.68] }),
-        P.place(P.mitochondrion(C.mito), { r: [0, 1.0, 0], p: [-0.7, 0.05, -0.55] }),
-        P.place(P.mitochondrion(C.mito), { r: [0, 1.75, 0], p: [-0.92, 0.05, -0.02] }),
-      ]),
-    );
-    r.lizozom = solidRec('lizozom', P.beads([[0.1, 0.035, 0.96, 0.06], [0.9, 0.035, 0.4, 0.055], [0.98, 0.03, -0.22, 0.05], [-0.22, 0.035, 0.98, 0.052]], C.lizozom));
-    r.sentrozom = solidRec('sentrozom', P.place(P.centrosome(C.sentrozom), { r: [0, 0.5, 0], p: [-0.6, -0.01, 0.02] }));
-    r.koful = solidRec('koful', P.beads([[-0.3, 0.03, -0.82, 0.09], [0.38, 0.025, -0.97, 0.07], [-0.98, 0.03, 0.42, 0.08]], C.koful.body, 20), true, { roughness: 0.08 });
-    const blocks = [[N[0], N[1], 0.46], [0.3, -0.35, 0.5], [-0.5, 0.5, 0.36], [0.5, 0.68, 0.34], [-0.7, -0.55, 0.3], [-0.92, -0.02, 0.26], [-0.6, 0.02, 0.2], [0.1, 0.96, 0.1], [0.9, 0.4, 0.1], [0.98, -0.22, 0.1], [-0.22, 0.98, 0.1], [-0.3, -0.82, 0.14], [0.38, -0.97, 0.12], [-0.98, 0.42, 0.13]];
-    const ribs = scatter(44, inDisc(1.05), blocks, 5);
-    r.ribozom = solidRec('ribozom', P.ribosomes(C.ribozom, ribs));
-    // dışarı verilecek bir proteinin yolu: endoplazmik retikulumun yanındaki bir ribozomdan hücre zarına
-    const rb = ribs.reduce((m, q) => (Math.hypot(q[0] - 0.82, q[2] + 0.3) < Math.hypot(m[0] - 0.82, m[2] + 0.3) ? q : m));
-    const route = [
-      { key: 'ribozom', p: [rb[0], rb[1] + 0.05, rb[2]] },
-      { key: 'er', p: [N[0] + 0.62 * Math.cos(-0.45), 0.15, N[1] + 0.62 * Math.sin(-0.45)] },
-      { key: 'golgi', p: [-0.5, 0.13, 0.45] },
-      { key: 'zar', p: [-0.87, 0.07, 0.78] },
-    ];
-    const w = {};
-    w.duvar = layerRec('duvar', P.ellipsoidBowl(a + 0.14, b + 0.1, 0.12), C.duvar, false);
-    w.kloroplast = solidRec('kloroplast', P.place(P.chloroplast(C.kloroplast, true), { r: [0, 0.3, 0], p: [0.08, 0.075, 0.5] }), false);
-    w.nukleoit = solidRec('nukleoit', P.place(P.nucleoid(C.nukleoit, { X: 0.3, Z: 0.11, r: 0.022 }), { p: [0.1, 0.05, 0.52] }), false);
-    return { recs: r, wrongs: w, route, depth: b, reach: G.hayvan.reach, shadow: [1.6, 1.5] };
-  }
-
-  function buildPlant() {
-    const R = 1.36;
-    const d = G.bitki.depth;
-    const SQ = 2 / Math.sqrt(3);
-    const Rz = R - 0.13 * SQ - 0.004; // zarın köşe yarıçapı
-    const Rs = Rz - 0.04 * SQ - 0.004; // sitoplazmanın köşe yarıçapı
-    const N = [0.62, -0.38];
-    const r = {};
-    r.duvar = layerRec('duvar', P.hexTray(R, 0.13, d, { stubs: 0.26 }), C.duvar);
-    r.zar = layerRec('zar', P.hexTray(Rz, 0.04, d - 0.134, { round: 0.07 }), C.zar);
-    r.sito = jellyRec('sito', P.hexFill(Rs, d - 0.178));
-    r.koful = solidRec('koful', P.place(P.centralVacuole(C.koful), { r: [0, 0.32, 0], p: [-0.42, 0.03, -0.3] }), true, { roughness: 0.08 });
-    r.cekirdek = solidRec('cekirdek', P.place(P.nucleus(0.28, C.cekirdek), { r: [0, 0.8, 0], p: [N[0], 0.05, N[1]] }));
-    r.er = solidRec('er', P.place(P.er(C.er, { r0: 0.36, dr: 0.088, n: 3, a0: 0.72, a1: 2.1, h: 0.18, seed: 9 }), { p: [N[0], -0.04, N[1]] }));
-    r.golgi = solidRec('golgi', P.place(P.golgi(C.golgi), { s: 0.88, r: [0, 0.2, 0], p: [-0.36, -0.02, 0.5] }));
-    r.mito = solidRec(
-      'mito',
-      P.join([P.place(P.mitochondrion(C.mito, true), { r: [0, -0.12, 0], p: [0.36, 0.095, 0.7] }), P.place(P.mitochondrion(C.mito), { r: [0, 0.5, 0], p: [-0.66, 0.05, 0.42] })]),
-    );
-    const leaf = (open, x, z, rot) => P.place(P.chloroplast(C.kloroplast, open), { r: [0, rot, 0], p: [x, open ? 0.075 : 0.045, z] });
-    r.kloroplast = solidRec('kloroplast', P.join([leaf(true, 0.02, 0.26, 0.3), leaf(false, -0.9, 0.04, 1.57), leaf(false, -0.52, -0.82, 0.08), leaf(false, -0.03, -0.86, -0.1), leaf(false, 0.42, -0.82, 0.4), leaf(false, 0.7, 0.36, -0.3)]));
-    const blocks = [[-0.42, -0.3, 0.62], [-0.02, -0.2, 0.38], [N[0], N[1], 0.6], [-0.36, 0.62, 0.34], [0.36, 0.7, 0.33], [-0.66, 0.42, 0.3], [0.02, 0.26, 0.25], [-0.9, 0.04, 0.24], [-0.52, -0.82, 0.24], [-0.03, -0.86, 0.24], [0.42, -0.82, 0.24], [0.7, 0.36, 0.24]];
-    r.ribozom = solidRec('ribozom', P.ribosomes(C.ribozom, scatter(34, inHex(Rs - 0.08), blocks, 8)));
-    const w = {};
-    w.sentrozom = solidRec('sentrozom', P.place(P.centrosome(C.sentrozom), { r: [0, 0.5, 0], p: [0.02, 0.0, 0.56] }), false);
-    w.kapsul = layerRec('kapsul', P.hexTray(R + 0.16, 0.11, d + 0.1, { round: 0.2 }), C.kapsul, false);
-    w.nukleoit = solidRec('nukleoit', P.place(P.nucleoid(C.nukleoit, { X: 0.28, Z: 0.1, r: 0.022 }), { p: [0.02, 0.05, 0.56] }), false);
-    return { recs: r, wrongs: w, depth: d, reach: G.bitki.reach, shadow: [1.75, 1.6] };
+    const one = (k) => M.parts[k];
+    const L = (key, part, kind = 'layer') => lid(wrap(key, one(part), { kind, parent: body }), M.lids[part], body);
+    r.kapsul = L('kapsul', 'capsule');
+    r.duvar = L('duvar', 'wall');
+    r.zar = L('zar', 'membrane');
+    r.sito = L('sito', 'cytoplasm', 'jelly');
+    r.nukleoit = wrap('nukleoit', one('dna'), { parent: body });
+    r.ribozom = wrap('ribozom', one('ribosome'), { parent: body });
+    r.pilus = wrap('pilus', one('pilus'), { parent: body });
+    r.kamci = wrap('kamci', one('kamci'), { parent: body });
+    // pakette bulunmayan plazmitler: sitoplazmanın iki ucunda küçük halkalar
+    r.plazmit = wrap('plazmit', [piece(P.plasmids(C.plazmit, [[1.08, Y + 0.035, 0.04, 0.2], [-1.0, Y + 0.035, -0.06, -0.3]]))], { parent: body });
+    w.cekirdek = wrap('cekirdek', [placeOrg(org.nucleus(), [0.1, Y, 0], 0.55)], { own: false, parent: body });
+    w.mito = wrap('mito', [placeOrg(org.mito(), [-0.45, Y, 0.02], 0.75, 1.4)], { own: false, parent: body });
+    w.kloroplast = wrap('kloroplast', [placeOrg(org.chloroplast(), [0.5, Y, 0], 0.75, 1.5)], { own: false, parent: body });
+    return { root, recs: r, wrongs: w, route: null, s, depth: (0.277 + BACT.R) * s, reach: 1.45, shadow: [1.9, 1.1], hoverStep: 0.42 };
   }
 
   const cells = {};
-  const builders = { bakteri: buildBacterium, hayvan: buildAnimal, bitki: buildPlant };
+  const builders = { bakteri: buildBacterium, hayvan: () => buildEukaryote('hayvan'), bitki: () => buildEukaryote('bitki') };
   for (const id of CELL_KEYS) {
     const c = builders[id]();
     c.id = id;
@@ -283,33 +276,27 @@ export function createCell(ctx, { env = null, theme = 'dark' } = {}) {
     c.g.name = id;
     c.g.position.y = PODIUM_TOP + c.depth + G.GAP;
     c.g.visible = false;
+    c.g.add(c.root);
     c.layers = CELLS[id].katmanlar; // dıştan içe
     c.all = { ...c.wrongs, ...c.recs };
     for (const key in c.all) {
       const rec = c.all[key];
       rec.cell = id;
-      c.g.add(rec.obj);
-      if (rec.lidG && rec.own) c.g.add(rec.lidG);
+      if (rec.lidG && !rec.own) rec.lidG.removeFromParent();
     }
     // kapakların çizim sırası: dıştaki sonra çizilir (yarı saydamken içi doğru görünür)
     c.layers.forEach((key, i) => {
       const rec = c.recs[key];
-      if (rec.kind === 'layer') rec.lidG.children[0].renderOrder = 4 + (c.layers.length - i);
+      rec.lidG.traverse((n) => n.isMesh && (n.renderOrder = 4 + (c.layers.length - i)));
     });
-    // pilusların kapakta kalan yarısı kapsülün kapağıyla birlikte kalkar
-    if (c.recs.pilus && c.recs.pilus.topGeo) {
-      const top = new THREE.Mesh(c.recs.pilus.topGeo, c.recs.kapsul.lidMat);
-      top.visible = false;
-      top.renderOrder = 4 + c.layers.length;
-      c.recs.kapsul.lidG.add(top);
-      c.recs.pilus.top = top;
-    }
     // hücre boşken yerini gösteren soluk kalıp (ilk yerleşecek katmanın, zarın biçimi)
     const ghostMat = new THREE.MeshBasicMaterial({ color: Pal.ghost.color, transparent: true, opacity: Pal.ghost.opacity, depthWrite: false, toneMapped: false });
-    c.ghost = new THREE.Mesh(c.recs.zar.obj.geometry, ghostMat);
-    c.ghost.position.copy(c.recs.zar.home);
-    c.ghost.renderOrder = 1;
-    c.g.add(c.ghost);
+    const zr = c.recs.zar;
+    c.ghost = zr.obj.clone(true);
+    c.ghost.traverse((n) => n.isMesh && ((n.material = ghostMat), (n.renderOrder = 1)));
+    c.ghost.material = ghostMat;
+    c.ghost.visible = true;
+    zr.obj.parent.add(c.ghost);
     cells[id] = c;
     group.add(c.g);
   }
@@ -387,7 +374,7 @@ export function createCell(ctx, { env = null, theme = 'dark' } = {}) {
   }
 
   // ---------- yerleştirme ----------
-  const fromLocal = (rec, world) => cell().g.worldToLocal(world.clone());
+  const fromLocal = (rec, world) => rec.obj.parent.worldToLocal(world.clone());
   function reveal(rec, fromWorld, dur) {
     tw.kill(rec.obj.position);
     tw.kill(rec.obj.scale);
@@ -581,7 +568,7 @@ export function createCell(ctx, { env = null, theme = 'dark' } = {}) {
       tw.kill(rec.lidT);
       tw.kill(rec.hv);
       if (want && hover) {
-        rec.hoverH = G.HOVER_0 + (target - 1 - i) * G.HOVER_STEP;
+        rec.hoverH = G.HOVER_0 + (target - 1 - i) * cell().hoverStep;
         rec.hoverOp = rec.kind === 'jelly' ? 1 : Pal.lid[key] || 0.85;
       }
       const hv = want ? (hover ? 1 : 0) : rec.hv.v;
@@ -608,14 +595,11 @@ export function createCell(ctx, { env = null, theme = 'dark' } = {}) {
       const k = t * t * (3 - 2 * t);
       const h = rec.hv.v; // 0: kapak yükselirken kaybolur, 1: havada durur
       const op = (1 - smooth(0.25, 0.95, t)) * (1 - h) + (1 + (rec.hoverOp - 1) * k) * h;
-      rec.lidG.position.y = k * (G.LID_RISE * (1 - h) + rec.hoverH * h);
+      // kapak hücrenin kendi ölçeğindeki uzayda taşınır
+      rec.lidG.position.y = (k * (G.LID_RISE * (1 - h) + rec.hoverH * h)) / c.s;
       rec.lidG.visible = rec.state === 'in' && op > 0.012;
-      if (rec.kind === 'jelly') {
-        rec.lidMat.opacity = Pal.jelly.lid * op;
-      } else {
-        rec.lidMat.opacity = op;
-        rec.lidMat.depthWrite = op > 0.97;
-      }
+      rec.lidMat.opacity = rec.lidBase * op;
+      rec.lidMat.depthWrite = rec.lidBase === 1 && op > 0.97;
     }
   }
 
@@ -690,18 +674,21 @@ export function createCell(ctx, { env = null, theme = 'dark' } = {}) {
     const rec = c.all[key];
     const pos = new THREE.Vector3();
     if (!rec) return { parent: c.g, pos };
-    const bb = rec.obj.geometry.boundingBox;
+    const bb = rec.bb;
     if (where === 'lid' && rec.lidG && rec.own) {
       // küçük ekranda kapakların arası etiket boyundan dardır: adlar bir sağa bir sola yazılır
       const v = ctx.view;
       const ppu = Math.min((v.x1 - v.x0) / VIEWS.tall.box[0], (v.y1 - v.y0) / VIEWS.tall.box[1]);
-      const side = G.HOVER_STEP * ppu * 0.8 < 34 && placedLayers().indexOf(key) % 2 ? -1 : 1;
-      pos.set(side * bb.max.x * 0.9, rec.kind === 'jelly' ? 0.1 : -bb.min.y * 0.42, bb.max.z * 0.36);
+      const side = c.hoverStep * ppu * 0.8 < 34 && placedLayers().indexOf(key) % 2 ? -1 : 1;
+      const lb = rec.lidBB;
+      pos.set(side * lb.max.x * 0.88, (lb.min.y + lb.max.y) / 2, lb.max.z * 0.4);
       return { parent: rec.lidG, pos };
     }
-    if (rec.kind !== 'solid') pos.set(rec.kind === 'jelly' ? bb.max.x * 0.42 : 0, 0.07, rec.home.z + bb.max.z * (rec.kind === 'jelly' ? 0.5 : 1) - 0.02);
-    else pos.set(rec.home.x, rec.home.y + bb.max.y + 0.08, rec.home.z);
-    return { parent: c.g, pos };
+    const lift = 0.08 / c.s;
+    if (rec.kind === 'jelly') pos.set(rec.home.x + bb.max.x * 0.42, rec.home.y + bb.max.y + 0.02, rec.home.z + bb.max.z * 0.5);
+    else if (rec.kind === 'layer') pos.set(rec.home.x, rec.home.y + bb.max.y, rec.home.z + bb.max.z - 0.02);
+    else pos.set(rec.home.x, rec.home.y + bb.max.y + lift, rec.home.z);
+    return { parent: rec.obj.parent, pos };
   }
   /** Yapının üstündeki dünya noktası. */
   function anchor(key) {
@@ -782,27 +769,11 @@ export function createCell(ctx, { env = null, theme = 'dark' } = {}) {
     key.position.set(2.6, 6.2, 5.2);
     scene.add(hemi, key);
     const cam = new THREE.PerspectiveCamera(24, 1, 0.05, 50);
-    const mat = ceramic();
-    mat.userData.u.uGlow.value = 0.1;
-    const jel = jelly(0.82);
-    const make = {
-      kapsul: () => P.prep(P.capsuleBowl(0.3, 0.26, 0.07, 24), C.kapsul),
-      duvar: () => P.prep(P.hexTray(0.5, 0.085, 0.24, { round: 0.05, stubs: 0.12 }), C.duvar),
-      zar: () => P.prep(P.ellipsoidBowl(0.5, 0.3, 0.04, 40), C.zar),
-      sito: () => P.ellipsoidFill(0.5, 0.3, 40),
-      nukleoit: () => P.nucleoid(C.nukleoit, { X: 0.36, Z: 0.13, r: 0.026 }),
-      plazmit: () => P.plasmids(C.plazmit, [[0, 0, 0, 0.5]]),
-      ribozom: () => P.ribosomes(C.ribozom, [[0, 0, 0], [0.11, 0.02, 0.03], [-0.1, 0.01, 0.05], [0.03, 0.01, 0.12], [-0.04, 0, -0.1], [0.12, 0, -0.09], [-0.13, 0.02, -0.06]], 0.034),
-      kamci: () => P.flagella(C.kamci, [[[-0.5, 0, 0], [-0.3, 0.09, 0.05], [-0.1, -0.09, 0], [0.1, 0.09, -0.05], [0.3, -0.09, 0], [0.5, 0, 0.04]]], 0.03),
-      pilus: () => P.pili(C.pilus, 0.3, 0.12, { count: 110, len: 0.24, seed: 4 }).upper,
-      cekirdek: () => P.place(P.nucleus(0.34, C.cekirdek), { r: [0, 1.0, 0] }),
-      er: () => P.er(C.er, { r0: 0.3, dr: 0.1, n: 3, a0: -0.85, a1: 0.85, h: 0.2 }),
-      golgi: () => P.golgi(C.golgi),
-      mito: () => P.mitochondrion(C.mito, true),
-      lizozom: () => P.beads([[0, 0, 0, 0.1], [0.19, -0.02, 0.06, 0.075], [-0.16, -0.02, 0.1, 0.066]], C.lizozom, 20),
-      sentrozom: () => P.centrosome(C.sentrozom),
-      koful: () => P.beads([[0, 0, 0, 0.13], [0.2, -0.03, 0.08, 0.085]], C.koful.body, 24),
-      kloroplast: () => P.chloroplast(C.kloroplast, true),
+    // küçük resimler maketteki yapıların kendisinden çizilir (önce yapının kendi hücresi)
+    const source = (key) => {
+      for (const id of CELL_KEYS) if (cells[id].recs[key]) return cells[id].recs[key];
+      for (const id of CELL_KEYS) if (cells[id].wrongs[key]) return cells[id].wrongs[key];
+      return null;
     };
     const buf = new Uint8Array(S * S * 4);
     const cv = document.createElement('canvas');
@@ -819,12 +790,48 @@ export function createCell(ctx, { env = null, theme = 'dark' } = {}) {
     const keepTarget = ctx.renderer.getRenderTarget();
     ctx.renderer.setRenderTarget(rt);
     ctx.renderer.setClearColor(0x000000, 0);
+    // dağınık yapılar küçük resimde tek örnek ya da küçük bir küme olarak çizilir
+    const cluster = {
+      ribozom: () => P.ribosomes(C.ribozom, [[0, 0, 0], [0.11, 0.02, 0.03], [-0.1, 0.01, 0.05], [0.03, 0.01, 0.12], [-0.04, 0, -0.1], [0.12, 0, -0.09], [-0.13, 0.02, -0.06]], 0.034),
+      lizozom: () => P.beads([[0, 0, 0, 0.1], [0.19, -0.02, 0.06, 0.075], [-0.16, -0.02, 0.1, 0.066]], C.lizozom, 20),
+      pilus: () => P.pili(C.pilus, 0.16, 0.05, { count: 60, len: 0.2, seed: 4 }).upper,
+      plazmit: () => P.plasmids(C.plazmit, [[0, 0, 0, 0.5], [0.15, 0.02, 0.1, -0.2]]),
+    };
+    const firstOnly = ['mito', 'kloroplast'];
     for (const key of STRUCT_KEYS) {
-      const geo = make[key]();
-      P.center(geo);
-      const mesh = new THREE.Mesh(geo, key === 'sito' ? jel : mat);
+      const rec = key === 'koful' ? cells.bitki.recs.koful : source(key);
+      if (!rec) continue;
+      let mesh = rec.obj.clone(true);
+      if (cluster[key]) mesh = new THREE.Mesh(cluster[key](), ceramic());
+      else if (firstOnly.includes(key)) {
+        const keep = mesh.children[0];
+        mesh.clear();
+        mesh.add(keep);
+      }
+      mesh.position.set(0, 0, 0);
+      mesh.scale.setScalar(1);
+      mesh.rotation.set(0, 0, 0);
+      mesh.visible = true;
+      mesh.traverse((n) => (n.visible = true));
+      if (rec.lidG && key !== 'sito' && !cluster[key]) {
+        // katmanın kapağı da çizilir: küçük resimde bütün bir kabuk görünür
+        const l = rec.lidG.clone(true);
+        l.position.set(-rec.home.x, -rec.home.y, -rec.home.z);
+        l.visible = true;
+        l.traverse((n) => {
+          n.visible = true;
+          if (n.isMesh) {
+            n.material = n.material.clone();
+            n.material.opacity = 0.35;
+          }
+        });
+        mesh.add(l);
+      }
+      const box = new THREE.Box3().setFromObject(mesh, true);
+      const sphere = box.getBoundingSphere(new THREE.Sphere());
+      mesh.position.sub(sphere.center);
       scene.add(mesh);
-      const r = geo.boundingSphere.radius;
+      const r = sphere.radius;
       const dir = new THREE.Vector3(0.5, 0.72, 1).normalize();
       cam.position.copy(dir.multiplyScalar((r / Math.sin((cam.fov * PI) / 360)) * 1.04));
       cam.lookAt(0, 0, 0);
@@ -847,13 +854,10 @@ export function createCell(ctx, { env = null, theme = 'dark' } = {}) {
       g2.putImageData(img, 0, 0);
       thumbs[key] = cv.toDataURL('image/png');
       scene.remove(mesh);
-      geo.dispose();
     }
     ctx.renderer.setRenderTarget(keepTarget);
     ctx.renderer.setClearColor(keepColor, keepAlpha);
     rt.dispose();
-    mat.dispose();
-    jel.dispose();
   }
   try {
     renderThumbs();
@@ -906,11 +910,11 @@ export function createCell(ctx, { env = null, theme = 'dark' } = {}) {
       rec.hi += (rec.hiT - rec.hi) * lerp;
       rec.dim += (rec.dimT - rec.dim) * lerp;
       for (const m of rec.mats) {
-        m.color.setScalar(rec.dim);
+        m.color.copy(m.userData.base).multiplyScalar(rec.dim);
         m.userData.u.uGlow.value = Pal.glow + rec.hi * Pal.hi * pulse + (hoverOn ? 0.06 : 0);
       }
-      if (rec.lidMat && rec.kind === 'layer') {
-        rec.lidMat.color.setScalar(rec.dim);
+      if (rec.lidMat) {
+        rec.lidMat.color.copy(rec.lidMat.userData.base).multiplyScalar(rec.dim);
         rec.lidMat.userData.u.uGlow.value = Pal.glow + rec.hi * Pal.hi * pulse;
       }
     }
