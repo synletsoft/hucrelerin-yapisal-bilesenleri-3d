@@ -481,6 +481,8 @@ export function buildPlay(app) {
           ui = u;
           active = true;
           for (const k of RULE_KEYS) H.lock(k, false);
+          // adadaki hücre menüsü maketi seçilen hücreye, kurulmuş olarak getirir (tablodaki gibi)
+          H.nav({ pick: (id) => jump(CELL_KEYS.indexOf(id)), cur: () => D.cellId() });
           ui.head();
           ui.peek(peek);
           ui.body(

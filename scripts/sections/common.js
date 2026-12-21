@@ -23,18 +23,27 @@ export const camOf = (dir = [0.26, 0.6, 1]) => ({
 });
 
 /** Durum adasının içeriği: hücrenin katman simgesi, adı, yerleşen yapı sayısı ve (DNA yerleşince) türü. */
-export function dizHtml(D, unknown = false) {
+export function dizHtml(D, unknown = false, walk = null) {
   const id = D.cellId();
   const c = CELLS[id];
   const list = D.config().yapilar;
   const tip = unknown ? null : tipOf(list);
   const on = {};
   for (const k of c.katmanlar) on[k] = list.includes(k);
+  // katman gezintisinde sayaç durağı gösterir (2 / 6) ve yanında o durağın adı yazar
+  const count = walk ? `${walk.i + 1} / ${walk.n}` : unknown ? '?' : `${list.length} / ${c.yapilar.length}`;
   return (
     `<span class="is-cell">${K.cellGlyph(id, on)}<b>${c.kisa}</b></span>` +
-    `<span class="is-cf">${unknown ? '?' : `${list.length} / ${c.yapilar.length}`}</span>` +
-    (tip ? `<span class="is-tip">${TIP_AD[tip]}</span>` : '')
+    `<span class="is-cf${walk ? ' walk' : ''}">${count}</span>` +
+    (walk ? `<span class="is-tip walk"${walk.k ? ` data-k="${walk.k}"` : ''}>${walk.label}</span>` : tip ? `<span class="is-tip">${TIP_AD[tip]}</span>` : '')
   );
+}
+/** Katman gezintisindeki durağın adı ve katmanı. */
+export function layerStopInfo(app, k) {
+  const L = app.D.layers();
+  if (k <= 0) return { label: 'Bütün hücre', k: null };
+  if (k <= L.length) return { label: STRUCT[L[k - 1]].ad, k: L[k - 1] };
+  return { label: 'İç yapılar', k: null };
 }
 
 /** Maketin durumuna göre durum adasını ve rozetleri günceller. */
@@ -78,8 +87,10 @@ export function setView(app, mode, instant = false) {
   clearCaptions();
   tw.clearScope('view');
   app.viewMode = mode;
-  if (mode === 'katman') D.setPeel(99, { hover: true, instant });
-  else D.setOpen(mode !== 'kapali', { instant });
+  // Öğren'de kapaklar daha ağır ve birer birer açılır
+  const slow = app.current && app.current().id === 'ogren' ? { dur: 1.68, stagger: 0.67 } : {};
+  if (mode === 'katman') D.setPeel(99, { hover: true, instant, ...slow });
+  else D.setOpen(mode !== 'kapali', { instant, ...slow });
   if (mode === 'katman') {
     const show = () => {
       D.layers().forEach((key) => {
@@ -88,7 +99,7 @@ export function setView(app, mode, instant = false) {
       });
     };
     if (instant) show();
-    else tw.after(0.5, show, 'view');
+    else tw.after(slow.dur ? 1.25 : 0.5, show, 'view');
   }
   const want = mode === 'katman' ? 'tall' : 'normal';
   if (VIEW.mode !== want) {
@@ -104,6 +115,57 @@ export function resetView(app) {
   app.viewMode = 'kesit';
   app.D.setOpen(true, { instant: true });
   VIEW.set('normal');
+}
+
+/**
+ * Katman gezintisi: seçili hücre durakları dıştan içe izler.
+ * 0: bütün hücre (kapalı), 1..L: dıştan içe her katmanın kapağı kalkar ve havada adıyla durur, L+1: iç yapılar (kesit).
+ */
+export function layerStops(app) {
+  return app.D.layers().length + 2;
+}
+export function showLayerStop(app, k) {
+  const { D } = app;
+  const L = D.layers();
+  clearCaptions();
+  tw.clearScope('view');
+  const slow = { dur: 1.4, stagger: 0.28 }; // katman gezintisi: ağır geçiş
+  let want = 'normal';
+  if (k <= 0) {
+    app.viewMode = 'kapali';
+    D.setOpen(false, slow);
+    D.highlight(null);
+    tw.after(0.7, () => caption(app, 'sito', 'Bütün hücre', 0, 'top', 'tip'), 'view');
+  } else if (k <= L.length) {
+    app.viewMode = 'katman';
+    want = 'tall';
+    D.setPeel(k, { hover: true, ...slow });
+    D.highlight([L[k - 1]]);
+    tw.after(1.0, () => {
+      for (let i = 0; i < k; i++) {
+        const l = caption(app, L[i], STRUCT[L[i]].ad, 0, 'lid', 'tip katman');
+        l.element.dataset.k = L[i];
+        if (i === k - 1) l.element.classList.add('cur');
+      }
+    }, 'view');
+  } else {
+    app.viewMode = 'kesit';
+    D.setOpen(true, slow);
+    D.highlight(null);
+    tw.after(1.25, () => caption(app, 'sito', 'İç yapılar', 0, 'top', 'tip'), 'view');
+  }
+  // adadaki sayaç durağı gösterir: "3 / 6 · Hücre duvarı"
+  const n = L.length + 2;
+  const name = k <= 0 ? 'Bütün hücre' : k <= L.length ? STRUCT[L[k - 1]].ad : 'İç yapılar';
+  const id = D.cellId();
+  app.H.setDiz(
+    `<span class="is-cell">${K.cellGlyph(id)}<b>${CELLS[id].kisa}</b></span>` +
+      `<span class="is-cf">${Math.max(0, k) + 1} / ${n}</span><span class="is-tip">${name}</span>`,
+  );
+  if (VIEW.mode !== want) {
+    VIEW.set(want);
+    app.reframe(false);
+  }
 }
 
 // ---------- yapılar ve hücreler tablosu ----------
@@ -189,17 +251,29 @@ export function buildTable({ onCell = null, onRow = null } = {}) {
  * loop() verilirse kuyruk bitince yeniden kurulur.
  * sound: kural ihlali sesleri; chime: her yapıda nota.
  */
-export function createDemo(app, { sound = false, chime = false } = {}) {
+export function createDemo(app, { sound = false, chime = false, pace = 1 } = {}) {
   const { D, H } = app;
   let queue = [];
+  let all = []; // bir turun bütün adımları (sahneye atlamak için)
+  let scenes = []; // { t, id, label }: her hücre değişimi bir sahne başlatır
   let t = 0;
+  let t0 = 0;
   let clock = 0;
   let builder = null;
   let bead = null;
+  let paused = false;
+  let lastScene = -2;
+  const P = pace;
   const at = (delay, fn) => {
-    t += delay;
+    t += delay * P;
     queue.push({ t, fn });
   };
+  const sceneAt = () => {
+    let k = -1;
+    for (let i = 0; i < scenes.length; i++) if (scenes[i].t <= clock + 1e-6) k = i;
+    return k;
+  };
+  const changed = () => api.onChange && api.onChange(api);
   /** Gösterimlerde yapının yola çıktığı nokta: hücrenin sağ üst önü. */
   const source = () => D.point(1.25, 1.05, 0.7);
   const dropBead = () => {
@@ -210,17 +284,33 @@ export function createDemo(app, { sound = false, chime = false } = {}) {
   const api = {
     at,
     wait: (sec) => at(sec, () => {}),
-    /** Hücreyi getirir: kurallara uygun ilk n yapıyla ve verilen görünümle. */
-    cell(id, { n = 0, view = 'kesit', delay = 0.3 } = {}) {
+    /**
+     * Hücreyi getirir: kurallara uygun ilk n yapıyla ve verilen görünümle. Her çağrı bir sahne başlatır.
+     * Eski hücre küçülerek çekilir, yenisi yumuşakça büyüyerek gelir.
+     */
+    cell(id, { n = 0, view = 'kesit', delay = 0.3, label = '' } = {}) {
       at(delay, () => {
         tw.clearScope('demo');
         dropBead();
+        clearCaptions();
+        D.highlight(null);
+        const g = D.cells[D.cellId()].g;
+        tw.kill(g.scale);
+        tw.to(g.scale, { x: 0.82, y: 0.82, z: 0.82 }, { dur: 0.42, ease: tw.ease.cubicIn, scope: 'demo' });
+      });
+      scenes.push({ t, id, label });
+      const swap = () => {
         D.setCell(id);
         D.fillTo(n);
         D.highlight(null);
         setView(app, view, true);
         sync(app);
-      });
+        const g = D.cells[id].g;
+        tw.kill(g.scale);
+        tw.fromTo(g.scale, { x: 0.82, y: 0.82, z: 0.82 }, { x: 1, y: 1, z: 1 }, { dur: 0.7, ease: tw.ease.cubicOut });
+      };
+      t += 0.44;
+      queue.push({ t, fn: swap });
       return api;
     },
     /** Kurallara uygun sıradaki n yapıyı koyar. */
@@ -229,7 +319,7 @@ export function createDemo(app, { sound = false, chime = false } = {}) {
         at(gap, () => {
           const mv = D.nextMove();
           if (!mv) return;
-          D.put(mv.key, source(), 0.42);
+          D.put(mv.key, source(), 0.42 * Math.min(P, 1.4));
           tw.after(0.3, () => D.burst(mv.key, true), 'demo');
           if (chime) sfx.play('yapi', D.count() - 1, STRUCT[mv.key].tur !== 'ic');
           sync(app, { blink: blink ? ['katman', 'tur', 'gorev'] : [] });
@@ -253,7 +343,7 @@ export function createDemo(app, { sound = false, chime = false } = {}) {
         H.setDiz(valid, true);
         D.setAlert(true);
         if (sound) sfx.play('yanlis');
-        if (text) tw.after(0.5, () => caption(app, key, text, hold - 0.5), 'demo');
+        if (text) tw.after(0.5, () => caption(app, key, text, (hold - 0.5) * P), 'demo');
       });
       at(hold, () => {
         if (!rec) return;
@@ -273,12 +363,13 @@ export function createDemo(app, { sound = false, chime = false } = {}) {
       return api;
     },
     note(key, text, secs = 2.2, where = 'top') {
-      at(0.05, () => caption(app, key, text, secs, where));
+      at(0.05, () => caption(app, key, text, secs * P, where));
       return api;
     },
     /** Bir proteinin yolu: ribozomdan endoplazmik retikuluma, Golgi aygıtına ve hücre zarına. */
-    travel(stay = 1.5) {
-      const hop = 0.9;
+    travel(stay0 = 1.5) {
+      const hop = 0.9 * P;
+      const stay = stay0 * P;
       at(0.5, () => {
         const stops = D.route();
         if (!stops) return;
@@ -314,7 +405,7 @@ export function createDemo(app, { sound = false, chime = false } = {}) {
           }, 'demo');
         });
       });
-      at(4 * stay + 3 * hop + 0.4, () => {
+      at(4 * stay0 + 3 * 0.9 + 0.4, () => {
         dropBead();
         D.highlight(null);
       });
@@ -330,11 +421,15 @@ export function createDemo(app, { sound = false, chime = false } = {}) {
       clearCaptions();
       dropBead();
       queue = [];
-      t = clock;
+      scenes = [];
+      t = t0 = clock;
       if (builder) {
         builder(api);
         at(0.01, () => api.restart());
       }
+      all = queue.slice();
+      lastScene = -2;
+      changed();
     },
     stop() {
       tw.clearScope('demo');
@@ -343,10 +438,57 @@ export function createDemo(app, { sound = false, chime = false } = {}) {
       dropBead();
       builder = null;
       queue = [];
+      scenes = [];
+      changed();
     },
+    /** Gösterimi k. sahnenin başından oynatır. */
+    seek(k) {
+      const s = scenes[k];
+      if (!s) return;
+      tw.clearScope('demo');
+      dropBead();
+      clock = s.t - 1e-4;
+      queue = all.filter((it) => it.t >= s.t - 1e-6);
+      if (paused) {
+        // durdurulmuşken: sahnenin hücresi gelir, gösterim kendiliğinden ilerlemez
+        const end = s.t + 0.45;
+        while (queue.length && queue[0].t <= end) queue.shift().fn();
+        clock = end;
+      }
+      lastScene = -2;
+      changed();
+    },
+    /** id hücresinin ilk sahnesine geçer; o hücre bu gösterimde yoksa false. */
+    seekCell(id) {
+      const k = scenes.findIndex((s) => s.id === id);
+      if (k < 0) return false;
+      api.seek(k);
+      return true;
+    },
+    setPaused(p) {
+      paused = !!p;
+      changed();
+    },
+    isPaused: () => paused,
+    scenes: () => scenes,
+    scene: () => sceneAt(),
+    /** Etkin sahnenin ne kadarının oynandığı (0..1). */
+    progress() {
+      const k = sceneAt();
+      if (k < 0) return 0;
+      const end = k + 1 < scenes.length ? scenes[k + 1].t : all.length ? all[all.length - 1].t : clock;
+      return Math.max(0, Math.min(1, (clock - scenes[k].t) / Math.max(0.01, end - scenes[k].t)));
+    },
+    onChange: null,
     update(dt) {
+      if (paused) return;
       clock += dt;
       while (queue.length && queue[0].t <= clock) queue.shift().fn();
+      const k = sceneAt();
+      if (k !== lastScene) {
+        lastScene = k;
+        changed();
+      }
     },
   };
   return api;
