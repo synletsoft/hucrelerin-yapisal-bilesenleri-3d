@@ -330,14 +330,25 @@ export function createStage({ stage, canvas, topbar, panel, hud, tier, manual = 
     }
     const f = best.free;
     if (hasHud) {
-      hud.style.left = `${f.hud[0]}px`;
+      // ada, üstteki bölüm seçicisiyle aynı eksende, ekranın ortasında durur; panele değecekse serbest alanın ortasına geçer
+      const iw = hud.firstElementChild ? hud.firstElementChild.offsetWidth : 0;
+      const cx = (f.x0 + f.x1) / 2; // maketin durduğu sahne alanının ortası (üstteki bölüm seçicisiyle aynı eksen)
+      const fits = cx - iw / 2 >= f.x0 + 10 && cx + iw / 2 <= f.x1 - 10;
+      const hw = fits ? Math.min(2 * (cx - 10), 2 * (W - cx - 10)) : f.hud[2];
+      hud.style.left = `${fits ? cx - hw / 2 : f.hud[0]}px`;
       hud.style.top = `${f.hud[1]}px`;
-      hud.style.width = `${f.hud[2]}px`;
+      hud.style.width = `${hw}px`;
     }
+    // oynatıcı (Öğren) maketin altında durur: serbest alan onun boyu kadar kısalır, maket örtülmez
+    const player = stage.querySelector('#player');
+    const pH = player && !player.hidden ? player.offsetHeight + 16 : 0;
+    stage.style.setProperty('--pb', `${H - f.y1 + 8}px`);
+    f.y1 -= pH;
     hudH = hasHud ? hud.offsetHeight : 0;
     ctx.view = { x0: f.x0, y0: f.y0, x1: f.x1, y1: Math.max(f.y0 + 40, f.y1), W, H, side };
     const v = ctx.view;
     stage.style.setProperty('--vx0', `${v.x0}px`);
+    stage.style.setProperty('--vxc', `${(v.x0 + v.x1) / 2}px`);
     // durum adasının üstünden serbest alanın altına uzaklık: dar ekranda uyarı buraya, sayfanın hemen üstüne açılır
     stage.style.setProperty('--hud-span', `${Math.round(v.y1 - f.hud[1])}px`);
     stage.style.setProperty('--vy1', `${H - v.y1}px`);
